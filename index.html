@@ -194,6 +194,20 @@ function refrescarApp(msg) {
   }
 }
 
+/* ---- al cerrar o salir del programa: guarda lo pendiente y pide la copia de seguridad en Drive ---- */
+let tCierre = 0;
+function alCerrar() {
+  if (!iframe || Date.now() - tCierre < 3000) return;
+  tCierre = Date.now();
+  const cuerpo = { a: "cerrar", k: ls.get(KC) || "" };
+  const actual = ls.get(K);
+  if (!enviando && actual && actual !== base && actual.length < 55000) { cuerpo.json = actual; cuerpo.versionBase = version; }
+  try {
+    fetch(API, { method: "POST", credentials: "omit", keepalive: true, headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(cuerpo) })
+      .then(r => r.json()).then(j => { if (j && j.guardado && j.guardado.ok && cuerpo.json) fijarBase(cuerpo.json, j.guardado.version); }).catch(() => {});
+  } catch (e) {}
+}
+
 /* ---- arranque ---- */
 async function iniciar() {
   if (!almacenOK) {
@@ -238,7 +252,8 @@ async function iniciar() {
   }, 1000);
   window.addEventListener("storage", e => { if (e.key === K && e.newValue !== visto) { visto = e.newValue; programarEnvio(); } });
   // Busca cambios de otros dispositivos al volver a la app y cada minuto
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) comprobarRemoto(); else if (ls.get(K) !== base) programarEnvio(0); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) comprobarRemoto(); else alCerrar(); });
+  window.addEventListener("pagehide", alCerrar);
   window.addEventListener("focus", comprobarRemoto);
   setInterval(comprobarRemoto, 60000);
   if (ls.get(K) && ls.get(K) !== base) programarEnvio(500);
