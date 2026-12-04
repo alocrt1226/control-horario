@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#17304C">
+<meta name="robots" content="noindex">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<title>Control horario</title>
+<style>
+  html,body{margin:0;height:100%;background:#E4EAEE;font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#17304C;overflow:hidden}
+  @media (prefers-color-scheme:dark){html,body{background:#0D1720;color:#E3EBF2}}
+  #app{position:fixed;inset:0;width:100%;height:100%;border:0;display:block}
+  #carga{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:20px}
+  #carga .rueda{width:34px;height:34px;border:3px solid #CBD5DC;border-top-color:#1A5DAB;border-radius:50%;animation:g 1s linear infinite}
+  @keyframes g{to{transform:rotate(360deg)}}
+  #sync{position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9;background:#17304C;color:#fff;border-radius:14px;padding:4px 12px;font-size:12px;opacity:0;transition:opacity .4s;pointer-events:none;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+  #sync.ver{opacity:.95}
+  #sync.mal{background:#B42318;opacity:1}
+  #clave{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:20px}
+  #clave form{background:#FBFCFD;color:#17304C;border-radius:16px;padding:22px;max-width:380px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.2)}
+  #clave h1{font-size:19px;margin:0 0 6px}
+  #clave p{margin:0 0 12px;color:#55697C}
+  #clave input{width:100%;box-sizing:border-box;font:inherit;font-size:17px;padding:11px;border:1px solid #CBD5DC;border-radius:10px;margin-bottom:10px}
+  #clave button{width:100%;font:inherit;font-weight:600;font-size:16px;padding:12px;border:0;border-radius:10px;background:#1A5DAB;color:#fff}
+  #clave .err{color:#B42318;min-height:1.4em;margin:8px 0 0}
+</style>
+</head>
+<body>
+<div id="carga"><div class="rueda"></div><div>Cargando Control horario desde Google Drive…</div></div>
+<div id="clave"><form id="fclave" autocomplete="off">
+  <h1 id="ctit">Control horario</h1>
+  <p id="ctxt"></p>
+  <input type="password" id="c1" placeholder="Clave" autocomplete="current-password">
+  <input type="password" id="c2" placeholder="Repite la clave" autocomplete="new-password" style="display:none">
+  <button type="submit" id="cbtn">Entrar</button>
+  <p class="err" id="cerr"></p>
+</form></div>
+<div id="sync" role="status"></div>
+<script>
+"use strict";
+/* Contenedor de sincronización: carga Control_horario.html sin tocar su código
+   y mantiene sus datos (localStorage "ch.v1.datos") sincronizados con Drive. */
+const API = "https://script.google.com/macros/s/AKfycbxAeamO_1gmADM0fndCEca1FKddGLZZrn5hciHmJdz6yNYSZfxaePxEX8sClt3Bm3k1/exec";
+const K = "ch.v1.datos", KB = "chsync.base", KV = "chsync.version", KC = "chsync.clave";
+let version = 0, base = null, visto = null, enviando = false, otraVez = false, tEnvio = null, tReintento = null, iframe = null, refrescoPendiente = false;
+
+const ls = {
+  get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  del: k => { try { localStorage.removeItem(k); } catch (e) {} }
+};
+let almacenOK = ls.set("chsync.prueba", "1"); ls.del("chsync.prueba");
+
+/* Llamada al servicio de datos (Apps Script). Sin cookies: da igual qué cuentas de Google haya abiertas. */
+async function api(a, extra) {
+  const r = await fetch(API, { method: "POST", credentials: "omit", redirect: "follow", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ a, k: ls.get(KC) || "" }, extra || {})) });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const j = await r.json();
+  if (!j.ok && (j.err === "clave" || j.err === "sinClave")) { ls.del(KC); location.reload(); throw new Error("clave"); }
+  if (!j.ok && j.err !== "conflicto") throw new Error(j.detalle || j.err);
+  return j;
+}
+/* Pide la clave (o la crea la primera vez) */
+function pedirClave(crear, mensaje) {
+  return new Promise(res => {
+    const $ = id => document.getElementById(id);
+    $("carga").style.display = "none"; $("clave").style.display = "flex";
+    $("ctxt").textContent = crear ? "Primera vez: crea una clave de acceso (8 caracteres o más). Te la pedirá una vez en cada dispositivo." : "Escribe tu clave de acceso.";
+    $("c2").style.display = crear ? "" : "none"; $("cbtn").textContent = crear ? "Crear clave" : "Entrar";
+    $("cerr").textContent = mensaje || ""; $("c1").value = ""; $("c2").value = ""; $("c1").focus();
+    $("fclave").onsubmit = ev => {
+      ev.preventDefault();
+      const a = $("c1").value, b = $("c2").value;
+      if (crear && a.length < 8) { $("cerr").textContent = "La clave debe tener al menos 8 caracteres."; return; }
+      if (crear && a !== b) { $("cerr").textContent = "Las dos claves no coinciden."; return; }
+      if (!a) return;
+      $("clave").style.display = "none"; $("carga").style.display = "flex"; res(a);
+    };
+  });
+}
+async function post(cuerpo) {
+  const r = await fetch(API, { method: "POST", credentials: "omit", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(cuerpo) });
+  return r.json();
+}
+async function entrar() {
+  let msg = "";
+  for (;;) {
+    let k = ls.get(KC);
+    if (!k) {
+      const sonda = await post({ a: "leer", k: "" });
+      const crear = sonda.err === "sinClave";
+      if (sonda.err === "bloqueado") msg = "Demasiados intentos fallidos. Espera 10 minutos.";
+      k = await pedirClave(crear, msg);
+      if (crear) { const c = await post({ a: "crearClave", k }); if (!c.ok && c.err !== "yaHayClave") { msg = "No se pudo crear la clave."; continue; } }
+    }
+    const r = await post({ a: "cargar", k });
+    if (r.ok) { ls.set(KC, k); return r; }
+    ls.del(KC);
+    msg = r.err === "bloqueado" ? "Demasiados intentos fallidos. Espera 10 minutos." : r.err === "clave" ? "Clave incorrecta." : ("Error: " + (r.detalle || r.err));
+  }
+}
+let tAviso = null;
+function aviso(txt, error) {
+  const el = document.getElementById("sync");
+  el.textContent = txt; el.className = error ? "mal" : "ver";
+  clearTimeout(tAviso);
+  if (!error) tAviso = setTimeout(() => { el.className = ""; }, 2500);
+}
+const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const parse = s => { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } };
+
+/* Une los cambios de este dispositivo (desde la última sincronización) con lo que hay en Drive.
+   Se compara día a día y mes a mes; si el mismo día cambió en los dos sitios, gana este dispositivo. */
+function fusionar(b, l, r) {
+  b = b || {}; l = l || {};
+  const out = JSON.parse(JSON.stringify(r || {}));
+  for (const sec of ["dias", "meses"]) {
+    const B = b[sec] || {}, L = l[sec] || {};
+    out[sec] = out[sec] || {};
+    for (const k of new Set([...Object.keys(B), ...Object.keys(L)])) {
+      if (!igual(B[k], L[k])) { if (L[k] === undefined) delete out[sec][k]; else out[sec][k] = L[k]; }
+    }
+  }
+  for (const k of ["ajustes", "trabajador", "schema"]) if (!igual(b[k], l[k]) && l[k] !== undefined) out[k] = l[k];
+  if (l.modificado && (!out.modificado || l.modificado > out.modificado)) out.modificado = l.modificado;
+  return out;
+}
+
+function fijarBase(datosStr, ver) {
+  base = datosStr; version = ver;
+  ls.set(KB, datosStr); ls.set(KV, String(ver));
+}
+
+/* ---- envío a Drive ---- */
+function programarEnvio(ms) { clearTimeout(tEnvio); tEnvio = setTimeout(enviar, ms == null ? 1200 : ms); }
+async function enviar() {
+  if (enviando) { otraVez = true; return; }
+  const actual = ls.get(K);
+  if (!actual || actual === base) return;
+  enviando = true; otraVez = false;
+  try {
+    const r = await api("guardar", { json: actual, versionBase: version });
+    if (r.ok) {
+      fijarBase(actual, r.version);
+      aviso("✓ Guardado en Google Drive");
+    } else {
+      // Otro dispositivo guardó antes: se unen los cambios de los dos
+      const remoto = r.estado;
+      const unido = fusionar(parse(base), parse(actual), remoto.datos);
+      fijarBase(JSON.stringify(remoto.datos), remoto.version);
+      const unidoStr = JSON.stringify(unido);
+      ls.set(K, unidoStr); visto = unidoStr;
+      refrescarApp("Cambios unidos con los de otro dispositivo");
+      otraVez = true;
+    }
+    clearTimeout(tReintento);
+  } catch (e) {
+    aviso("Sin conexión con Drive: se guardará al volver la conexión", true);
+    clearTimeout(tReintento); tReintento = setTimeout(enviar, 15000);
+  } finally {
+    enviando = false;
+    if (otraVez) programarEnvio(300);
+  }
+}
+
+/* ---- recepción de cambios de otros dispositivos ---- */
+async function comprobarRemoto() {
+  if (enviando || document.hidden) return;
+  try {
+    const remoto = (await api("leer")).estado;
+    if (remoto.version === version) return;
+    const actual = ls.get(K);
+    if (actual && actual !== base) { programarEnvio(0); return; } // hay cambios propios: se unen al enviar
+    const s = JSON.stringify(remoto.datos);
+    fijarBase(s, remoto.version);
+    ls.set(K, s); visto = s;
+    refrescarApp("Datos actualizados desde otro dispositivo");
+  } catch (e) { /* sin conexión: se intentará más tarde */ }
+}
+
+/* Recarga los datos dentro del programa sin reiniciarlo (si hay un día abierto en el editor, espera) */
+function refrescarApp(msg) {
+  try {
+    const w = iframe.contentWindow;
+    if (w.eval("!!(S && S.editor)")) { refrescoPendiente = msg || true; return; }
+    w.eval('S.datos = normalizar(JSON.parse(localStorage.getItem("ch.v1.datos")) || {}); registrarVersion(["Sincronizado con Google Drive"]); render();');
+    refrescoPendiente = false;
+    if (msg) aviso("↻ " + msg);
+  } catch (e) {
+    iframe.srcdoc = iframe.srcdoc; // último recurso: recargar el programa
+  }
+}
+
+/* ---- arranque ---- */
+async function iniciar() {
+  if (!almacenOK) {
+    document.getElementById("carga").innerHTML = "<p>Este navegador no permite guardar datos en la página (modo privado o cookies bloqueadas).<br>Ábrela en una ventana normal de Chrome, Edge o Safari.</p>";
+    return;
+  }
+  let todo;
+  try { todo = await entrar(); }
+  catch (e) {
+    document.getElementById("carga").innerHTML = "<p><b>No se ha podido cargar el programa desde Drive.</b><br>" + String(e && e.message || e).replace(/</g, "&lt;") + "</p><p><button onclick='location.reload()'>Reintentar</button></p>";
+    return;
+  }
+  const remoto = todo.estado;
+  const remotoStr = JSON.stringify(remoto.datos || {});
+  const local = ls.get(K), baseLocal = ls.get(KB);
+
+  if (local && baseLocal && local !== baseLocal) {
+    // Cambios hechos aquí que no llegaron a Drive (p. ej. sin conexión): se unen
+    const unido = JSON.stringify(fusionar(parse(baseLocal), parse(local), remoto.datos));
+    fijarBase(remotoStr, remoto.version);
+    ls.set(K, unido);
+  } else {
+    fijarBase(remotoStr, remoto.version);
+    if (remoto.datos && Object.keys(remoto.datos).length) ls.set(K, remotoStr); else ls.del(K);
+  }
+  visto = ls.get(K);
+
+  // El programa se carga tal cual; solo se vacía su bloque de datos incluidos (los datos vienen de Drive)
+  const html = todo.html.replace(/(<script id="datos" type="application\/json">)[\s\S]*?(<\/script>)/, "$1$2");
+  iframe = document.createElement("iframe");
+  iframe.id = "app"; iframe.title = "Control horario";
+  iframe.setAttribute("allow", "web-share; clipboard-write");
+  iframe.srcdoc = html;
+  iframe.addEventListener("load", () => { document.getElementById("carga").style.display = "none"; });
+  document.body.appendChild(iframe);
+
+  // Vigila los cambios que hace el programa
+  setInterval(() => {
+    const s = ls.get(K);
+    if (s !== visto) { visto = s; programarEnvio(); }
+    if (refrescoPendiente) { try { if (!iframe.contentWindow.eval("!!S.editor")) refrescarApp(typeof refrescoPendiente === "string" ? refrescoPendiente : ""); } catch (e) {} }
+  }, 1000);
+  window.addEventListener("storage", e => { if (e.key === K && e.newValue !== visto) { visto = e.newValue; programarEnvio(); } });
+  // Busca cambios de otros dispositivos al volver a la app y cada minuto
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) comprobarRemoto(); else if (ls.get(K) !== base) programarEnvio(0); });
+  window.addEventListener("focus", comprobarRemoto);
+  setInterval(comprobarRemoto, 60000);
+  if (ls.get(K) && ls.get(K) !== base) programarEnvio(500);
+}
+iniciar();
+</script>
+</body>
+</html>
